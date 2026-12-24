@@ -106,7 +106,7 @@ static inline int numaker_pcc_get_max_divider(NUMAKER_PCC_MODIDX_REAL_TYPE clk_m
 	case SDH1_MODULE:
 		*max_divider = (CLK_SDHDIV_SDH0DIV_Msk >> CLK_SDHDIV_SDH0DIV_Pos) + 1;
 		break;
-#elif defined(CONFIG_SOC_SERIES_M333X)
+#elif defined(CONFIG_SOC_SERIES_M333X) || defined(CONFIG_SOC_SERIES_CM303X)
 	case CANFD0_MODULE:
 	case CANFD1_MODULE:
 		*max_divider = (CLK_CLKDIV1_CANFD0DIV_Msk >> CLK_CLKDIV1_CANFD0DIV_Pos) + 1;
@@ -258,7 +258,7 @@ static inline int numaker_pcc_get_source_rate(NUMAKER_PCC_MODIDX_REAL_TYPE clk_m
 		/* The EMAC has no clock source selection, it runs off HCLK0. */
 		*source_rate = CLK_GetHCLK0Freq();
 		break;
-#elif defined(CONFIG_SOC_SERIES_M333X)
+#elif defined(CONFIG_SOC_SERIES_M333X) || defined(CONFIG_SOC_SERIES_CM303X)
 	case CANFD0_MODULE:
 	case CANFD1_MODULE:
 		switch (clksrc_idx) {

@@ -85,6 +85,13 @@ static int gpio_numaker_configure(const struct device *dev, gpio_pin_t pin, gpio
 	 */
 	*GPx_MFPx = (*GPx_MFPx & (~pinMfpMask)) | pinMfpGpio;
 
+	/* Restore the digital input path when a CM303X pin is used as GPIO input. */
+#if defined(CONFIG_SOC_SERIES_CM303X)
+	if ((flags & GPIO_INPUT) != 0U) {
+		GPIO_ENABLE_DIGITAL_PATH(gpio_base, pinMask);
+	}
+#endif
+
 	/* Set pull control as pull-up, pull-down or pull-disable */
 	if ((flags & GPIO_PULL_UP) != 0) {
 		GPIO_SetPullCtl(gpio_base, pinMask, GPIO_PUSEL_PULL_UP);

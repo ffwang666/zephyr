@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: Apache-2.0
+config COUNTER_NUMAKER
+	bool "NuMaker TIMER counter"
+	default y
+	depends on COUNTER && SOC_SERIES_CM303X && DT_HAS_NUVOTON_NUMAKER_TIMER_ENABLED
+	select HAS_NUMAKER_TMR
+	help
+	  Enable the NuMaker periodic counter. Independent alarms are not supported.

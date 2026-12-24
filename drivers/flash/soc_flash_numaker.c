@@ -33,6 +33,7 @@ static const struct flash_parameters flash_numaker_parameters = {
 	.erase_value = 0xff,
 };
 
+
 /* Validate offset and length */
 static bool flash_numaker_is_range_valid(off_t offset, size_t len)
 {
@@ -64,10 +65,10 @@ static bool flash_numaker_is_range_valid(off_t offset, size_t len)
 static int flash_numaker_erase(const struct device *dev, off_t offset, size_t len)
 {
 	struct flash_numaker_data *dev_data = dev->data;
-	uint32_t rc = 0;
+	int rc = 0;
 	unsigned int key;
-	int page_nums = (len / FMC_FLASH_PAGE_SIZE);
-	uint32_t addr = dev_data->flash_block_base + offset;
+	size_t page_nums;
+	uint32_t addr;
 
 	/* return SUCCESS for len == 0 (required by tests/drivers/flash) */
 	if (!len) {
@@ -79,20 +80,23 @@ static int flash_numaker_erase(const struct device *dev, off_t offset, size_t le
 		return -EINVAL;
 	}
 
+	addr = dev_data->flash_block_base + offset;
+	page_nums = len / FMC_FLASH_PAGE_SIZE;
+
 	/* check alignment and erase only by pages */
 	if (((addr % FMC_FLASH_PAGE_SIZE) != 0) || ((len % FMC_FLASH_PAGE_SIZE) != 0)) {
 		return -EINVAL;
 	}
 
-	/* take semaphore */
+	/* Take the operation semaphore. */
 	if (k_sem_take(&dev_data->write_lock, K_NO_WAIT)) {
 		return -EACCES;
 	}
-
 	SYS_UnlockReg();
 	key = irq_lock();
 	while (page_nums) {
-		if (((len >= FMC_BANK_SIZE)) && ((addr % FMC_BANK_SIZE) == 0)) {
+		if (page_nums >= (FMC_BANK_SIZE / FMC_FLASH_PAGE_SIZE) &&
+		    (addr % FMC_BANK_SIZE) == 0) {
 			if (FMC_Erase_Bank(addr)) {
 				LOG_ERR("Erase flash bank failed or erase time-out");
 				rc = -EIO;
@@ -145,7 +149,7 @@ done:
 static int flash_numaker_read(const struct device *dev, off_t offset, void *data, size_t len)
 {
 	struct flash_numaker_data *dev_data = dev->data;
-	uint32_t addr = dev_data->flash_block_base + offset;
+	uint32_t addr;
 
 	/* return SUCCESS for len == 0 (required by tests/drivers/flash) */
 	if (!len) {
@@ -157,22 +161,28 @@ static int flash_numaker_read(const struct device *dev, off_t offset, void *data
 		return -EINVAL;
 	}
 
-	/* read flash */
+	if (data == NULL) {
+		return -EINVAL;
+	}
+	addr = dev_data->flash_block_base + offset;
 	memcpy(data, (void *)addr, len);
 
 	return 0;
 }
 
-static int32_t flash_numaker_block_write(uint32_t u32_addr, uint8_t *pu8_data, int block_size)
+static int32_t flash_numaker_block_write(uint32_t u32_addr, const uint8_t *pu8_data, int block_size)
 {
 	int32_t retval;
-	uint32_t *pu32_data = (uint32_t *)pu8_data;
+	uint32_t word0, word1;
 
 	SYS_UnlockReg();
 	if (block_size == 4) {
-		retval = FMC_Write(u32_addr, *pu32_data);
+		memcpy(&word0, pu8_data, sizeof(word0));
+		retval = FMC_Write(u32_addr, word0);
 	} else if (block_size == 8) {
-		retval = FMC_Write8Bytes(u32_addr, *pu32_data, *(pu32_data + 1));
+		memcpy(&word0, pu8_data, sizeof(word0));
+		memcpy(&word1, pu8_data + sizeof(word0), sizeof(word1));
+		retval = FMC_Write8Bytes(u32_addr, word0, word1);
 	} else {
 		retval = -1;
 	}
@@ -184,12 +194,12 @@ static int32_t flash_numaker_block_write(uint32_t u32_addr, uint8_t *pu8_data, i
 static int flash_numaker_write(const struct device *dev, off_t offset, const void *data, size_t len)
 {
 	struct flash_numaker_data *dev_data = dev->data;
-	uint32_t rc = 0;
+	int rc = 0;
 	unsigned int key;
-	uint32_t addr = dev_data->flash_block_base + offset;
+	uint32_t addr;
 	int block_size = flash_numaker_parameters.write_block_size;
-	int blocks = (len / flash_numaker_parameters.write_block_size);
-	uint8_t *pu8_data = (uint8_t *)data;
+	size_t blocks;
+	const uint8_t *pu8_data = data;
 
 	/* return SUCCESS for len == 0 (required by tests/drivers/flash) */
 	if (!len) {
@@ -200,6 +210,12 @@ static int flash_numaker_write(const struct device *dev, off_t offset, const voi
 	if (!flash_numaker_is_range_valid(offset, len)) {
 		return -EINVAL;
 	}
+
+	if (data == NULL) {
+		return -EINVAL;
+	}
+	addr = dev_data->flash_block_base + offset;
+	blocks = len / block_size;
 
 	/* Validate address alignment */
 	if ((addr % flash_numaker_parameters.write_block_size) != 0) {
@@ -247,7 +263,6 @@ done:
 	sys_cache_data_invd_range((void *)addr, len);
 
 	SYS_LockReg();
-
 	irq_unlock(key);
 
 	k_sem_give(&dev_data->write_lock);

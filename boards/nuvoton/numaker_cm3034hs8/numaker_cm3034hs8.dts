@@ -42,3 +42,7 @@
 	pinctrl-names = "default";
 	status = "okay";
 };
+
+&hsusbd {
+	status = "okay";
+};

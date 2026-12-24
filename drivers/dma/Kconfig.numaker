@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: Apache-2.0
+
+config DMA_NUMAKER
+	bool "NuMaker CM303X PDMA"
+	default y
+	depends on SOC_SERIES_CM303X && DT_HAS_NUVOTON_NUMAKER_PDMA_ENABLED
+	depends on !DMA_64BIT
+	help
+	  Enable PDMA0 SRAM memory-to-memory transfers. This driver currently
+	  supports single blocks of up to 512 bytes with incrementing source and
+	  destination addresses. Fixed addresses are not supported for memory-to-memory.

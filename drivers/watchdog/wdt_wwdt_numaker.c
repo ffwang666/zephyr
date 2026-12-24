@@ -67,6 +67,14 @@ static int m_wwdt_numaker_clk_get_rate(const struct wwdt_numaker_config *cfg, ui
 }
 
 
+#if defined(CONFIG_SOC_SERIES_CM303X)
+/* CM303X uses a non-binary prescaler table. */
+static const uint16_t cm303x_prescale[] = {
+	1, 2, 4, 8, 16, 32, 64, 128,
+	192, 256, 384, 512, 768, 1024, 1536, 2048,
+};
+#endif
+
 /* Convert watchdog clock to nearest ms (rounded up) */
 static uint32_t m_wwdt_numaker_calc_ms(const struct device *dev, uint32_t pow2)
 {
@@ -76,7 +84,11 @@ static uint32_t m_wwdt_numaker_calc_ms(const struct device *dev, uint32_t pow2)
 	uint32_t period_ms;
 
 	m_wwdt_numaker_clk_get_rate(cfg, &clk_freq);
+#if defined(CONFIG_SOC_SERIES_CM303X)
+	prescale_clks = cm303x_prescale[pow2] * 64U;
+#else
 	prescale_clks = (1 << pow2) * 64;
+#endif
 	period_ms = DIV_ROUND_UP(prescale_clks * MSEC_PER_SEC, clk_freq);
 
 	return period_ms;
@@ -89,6 +101,38 @@ static int m_wwdt_numaker_calc_window(const struct device *dev,
 				      uint32_t *counter)
 {
 	uint32_t pow2;
+#if defined(CONFIG_SOC_SERIES_CM303X)
+	const struct wwdt_numaker_config *cfg = dev->config;
+	uint32_t rate;
+
+	m_wwdt_numaker_clk_get_rate(cfg, &rate);
+	if (rate == 0U || win->max == 0U || win->min >= win->max) {
+		return -EINVAL;
+	}
+
+	for (pow2 = 0U; pow2 <= NUMAKER_PRESCALER_MAX; pow2++) {
+		uint64_t tick_ms_scaled = (uint64_t)cm303x_prescale[pow2] * MSEC_PER_SEC;
+		uint64_t gap;
+		uint32_t min_compare = pow2 == 0U ? 3U : (pow2 == 1U ? 2U : 1U);
+
+		/* Compare exact rational periods before rounding to milliseconds. */
+		if (64U * tick_ms_scaled < (uint64_t)win->max * rate) {
+			continue;
+		}
+
+		/* Leave one tick of margin for the phase of the first decrement. */
+		gap = DIV_ROUND_UP((uint64_t)win->min * rate, tick_ms_scaled) + 1U;
+		/* TRM Table 6.16-2: minimum compare depends on prescale. */
+		if (gap > 63U - min_compare) {
+			continue;
+		}
+
+		*timeout = m_wwdt_numaker_calc_ms(dev, pow2);
+		*prescaler = pow2 << WWDT_CTL_PSCSEL_Pos;
+		*counter = 63U - (uint32_t)gap;
+		return 0;
+	}
+#else
 	uint32_t gap;
 
 	/* Find nearest period value (rounded up) */
@@ -112,6 +156,7 @@ static int m_wwdt_numaker_calc_window(const struct device *dev,
 			return 0;
 		}
 	}
+#endif
 
 	return -EINVAL;
 }
@@ -133,6 +178,23 @@ static int wwdt_numaker_install_timeout(const struct device *dev,
 		LOG_ERR("watchdog is busy");
 		return -EBUSY;
 	}
+
+#if defined(CONFIG_SOC_SERIES_CM303X)
+	if (cfg->flags != WDT_FLAG_RESET_SOC) {
+		return -ENOTSUP;
+	}
+#if defined(CONFIG_WDT_MULTISTAGE)
+	if (cfg->next != NULL) {
+		return -ENOTSUP;
+	}
+#endif
+	if (cfg->window.min >= cfg->window.max) {
+		return -EINVAL;
+	}
+	if (data->timeout_valid) {
+		return -ENOMEM;
+	}
+#endif
 
 	if (cfg->window.max == 0U) {
 		LOG_ERR("window.max should be non-zero");
@@ -158,6 +220,12 @@ static int wwdt_numaker_disable(const struct device *dev)
 {
 	DEVICE_DT_INST_ASSUME_ANY(dev);
 
+#if defined(CONFIG_SOC_SERIES_CM303X)
+	const struct wwdt_numaker_config *cfg = dev->config;
+
+	/* Do not claim success or mask the interrupt of an active watchdog. */
+	return (cfg->wwdt_base->CTL & WWDT_CTL_WWDTEN_Msk) ? -EPERM : -EFAULT;
+#else
 	struct wwdt_numaker_data *data = dev->data;
 
 	/* watchdog counting cannot be stopped once started */
@@ -169,6 +237,7 @@ static int wwdt_numaker_disable(const struct device *dev)
 	data->timeout_valid = false;
 
 	return 0;
+#endif
 }
 
 static int wwdt_numaker_setup(const struct device *dev, uint8_t options)
@@ -181,7 +250,9 @@ static int wwdt_numaker_setup(const struct device *dev, uint8_t options)
 	uint32_t dbg_mask = 0U;
 
 	LOG_DBG("");
+#if !defined(CONFIG_SOC_SERIES_CM303X)
 	irq_disable(DT_INST_IRQN(0));
+#endif
 
 	/* Validate watchdog already running */
 	if (wwdt_base->CTL & WWDT_CTL_WWDTEN_Msk) {
@@ -194,6 +265,42 @@ static int wwdt_numaker_setup(const struct device *dev, uint8_t options)
 		return -EINVAL;
 	}
 
+#if defined(CONFIG_SOC_SERIES_CM303X)
+	/* The WWDT stops counting in idle and power-down modes (TRM 6.16.5).
+	 * Require pause-in-sleep semantics; system-managed PM is not supported.
+	 */
+	if ((options & ~(WDT_OPT_PAUSE_IN_SLEEP | WDT_OPT_PAUSE_HALTED_BY_DBG)) ||
+	    !(options & WDT_OPT_PAUSE_IN_SLEEP) || IS_ENABLED(CONFIG_PM)) {
+		return -ENOTSUP;
+	}
+	/* Support the undivided LIRC clock only. */
+	if (cfg->clk_div != 0U || cfg->clk_src != CLK_CLKSEL1_WWDT0SEL_LIRC) {
+		return -ENOTSUP;
+	}
+	if (cfg->clk_src == CLK_CLKSEL1_WWDT0SEL_LIRC &&
+	    !(CLK->STATUS & CLK_STATUS_LIRCSTB_Msk)) {
+		return -EIO;
+	}
+	if (!(CLK->APBCLK0 & CLK_APBCLK0_WWDT0CKEN_Msk) ||
+	    (CLK->CLKSEL1 & CLK_CLKSEL1_WWDT0SEL_Msk) != cfg->clk_src) {
+		return -EIO;
+	}
+	/* ICEDEBUG=1 ignores debug acknowledge: the watchdog keeps counting. */
+	if (!(options & WDT_OPT_PAUSE_HALTED_BY_DBG)) {
+		dbg_mask = WWDT_CTL_ICEDEBUG_Msk;
+	}
+
+	irq_disable(DT_INST_IRQN(0));
+	/* Preserve the reset-cause flag. */
+	wwdt_base->STATUS = WWDT_STATUS_WWDTIF_Msk;
+	wwdt_base->CTL = data->prescaler |
+			 (data->counter << WWDT_CTL_CMPDAT_Pos) |
+			 (data->cb != NULL ? WWDT_CTL_INTEN_Msk : 0U) |
+			 WWDT_CTL_WWDTEN_Msk | dbg_mask;
+	if (data->cb != NULL) {
+		irq_enable(DT_INST_IRQN(0));
+	}
+#else
 	if (options & WDT_OPT_PAUSE_IN_SLEEP) {
 		LOG_ERR("WDT_OPT_PAUSE_IN_SLEEP is not supported");
 		return -ENOTSUP;
@@ -215,6 +322,7 @@ static int wwdt_numaker_setup(const struct device *dev, uint8_t options)
 			 dbg_mask;
 
 	irq_enable(DT_INST_IRQN(0));
+#endif
 
 	return 0;
 }
@@ -227,9 +335,18 @@ static int wwdt_numaker_feed(const struct device *dev, int channel_id)
 	WWDT_T *wwdt_base = cfg->wwdt_base;
 
 	LOG_DBG("CNT=%d, CTL=0x%x", wwdt_base->CNT, wwdt_base->CTL);
-	ARG_UNUSED(channel_id);
+#if defined(CONFIG_SOC_SERIES_CM303X)
+	const struct wwdt_numaker_data *data = dev->data;
 
-	/* Reload WWDT Counter */
+	if (channel_id != 0 || !data->timeout_valid ||
+	    !(wwdt_base->CTL & WWDT_CTL_WWDTEN_Msk)) {
+		return -EINVAL;
+	}
+#else
+	ARG_UNUSED(channel_id);
+#endif
+
+	/* Reload WWDT Counter. Hardware enforces the legal feed window. */
 	wwdt_base->RLDCNT = WWDT_RELOAD_WORD;
 
 	return 0;
@@ -294,7 +411,9 @@ static int wwdt_numaker_init(const struct device *dev)
 	/* Enable NVIC */
 	IRQ_CONNECT(DT_INST_IRQN(0), DT_INST_IRQ(0, priority),
 		    wwdt_numaker_isr, DEVICE_DT_INST_GET(0), 0);
+#if !defined(CONFIG_SOC_SERIES_CM303X)
 	irq_enable(DT_INST_IRQN(0));
+#endif
 
 done:
 	SYS_LockReg();

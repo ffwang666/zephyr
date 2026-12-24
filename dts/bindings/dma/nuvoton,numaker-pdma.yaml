@@ -1,0 +1,24 @@
+# SPDX-License-Identifier: Apache-2.0
+
+description: NuMaker CM303X peripheral DMA controller
+
+compatible: "nuvoton,numaker-pdma"
+
+include: [dma-controller.yaml, reset-device.yaml]
+
+properties:
+  reg:
+    required: true
+  interrupts:
+    required: true
+  clocks:
+    required: true
+  resets:
+    required: true
+  dma-channels:
+    required: true
+  "#dma-cells":
+    const: 1
+
+dma-cells:
+  - channel

@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: Apache-2.0
+
+config SPI_NUMAKER_QSPI
+	bool "NuMaker CM303X QSPI controller (single-line mode)"
+	default y
+	depends on SOC_SERIES_CM303X && DT_HAS_NUVOTON_NUMAKER_QSPI_ENABLED
+	select PINCTRL
+	help
+	  Enable synchronous 8-bit, single-line controller transfers.
+	  Dual/quad I/O, peripheral mode and asynchronous transfers are not
+	  supported by this implementation.

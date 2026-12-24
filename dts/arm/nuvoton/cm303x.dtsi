@@ -35,6 +35,17 @@
 
 	soc {
 
+		pdma0: dma-controller@40008000 {
+			compatible = "nuvoton,numaker-pdma";
+			reg = <0x40008000 0x1000>;
+			interrupts = <40 2>;
+			clocks = <&pcc NUMAKER_PDMA0_MODULE 0 0>;
+			resets = <&rst NUMAKER_PDMA0_RST>;
+			#dma-cells = <1>;
+			dma-channels = <16>;
+			status = "disabled";
+		};
+
 		rst: reset-controller@40000000 {
 			compatible = "nuvoton,numaker-rst";
 			reg = <0x40000000 0x20>;

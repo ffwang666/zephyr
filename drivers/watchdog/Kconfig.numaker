@@ -14,7 +14,15 @@ config WWDT_NUMAKER
 config WDT_NUMAKER
 	bool "Nuvoton NUMAKER MCU Watchdog driver"
 	default y
+	depends on !SOC_SERIES_CM303X
 	depends on DT_HAS_NUVOTON_NUMAKER_WDT_ENABLED
 	help
 	  This option enables the watchdog driver for Nuvoton NuMaker family of
 	  processors.
+
+config WDT_NUMAKER_CM303X
+	bool "NuMaker CM303X watchdog driver"
+	default y
+	depends on SOC_SERIES_CM303X && DT_HAS_NUVOTON_NUMAKER_WDT_ENABLED
+	help
+	  Enable CM303X watchdog with its separate STATUS register and NuMaker SCC.

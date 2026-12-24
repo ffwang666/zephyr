@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: Apache-2.0
+
+description: NuMaker CM303X QSPI controller
+
+compatible: "nuvoton,numaker-qspi"
+
+include: [spi-controller.yaml, pinctrl-device.yaml, reset-device.yaml]
+
+properties:
+  reg:
+    required: true
+  clocks:
+    required: true
+  resets:
+    required: true

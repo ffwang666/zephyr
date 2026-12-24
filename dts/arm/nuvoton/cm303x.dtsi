@@ -35,6 +35,14 @@
 
 	soc {
 
+		wdt0: watchdog@40040000 {
+			compatible = "nuvoton,numaker-wdt";
+			reg = <0x40040000 0x10>;
+			interrupts = <8 2>;
+			clocks = <&pcc NUMAKER_WDT0_MODULE NUMAKER_CLK_CLKSEL1_WDT0SEL_LIRC 0>;
+			status = "disabled";
+		};
+
 		rst: reset-controller@40000000 {
 			compatible = "nuvoton,numaker-rst";
 			reg = <0x40000000 0x20>;

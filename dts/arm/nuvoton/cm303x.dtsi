@@ -7,6 +7,7 @@
 #include <arm/armv8-m.dtsi>
 #include <mem.h>
 #include <freq.h>
+#include <zephyr/dt-bindings/adc/adc.h>
 #include <zephyr/dt-bindings/clock/numaker_cm303x_clock.h>
 #include <zephyr/dt-bindings/reset/numaker_cm303x_reset.h>
 #include <zephyr/dt-bindings/gpio/gpio.h>
@@ -34,6 +35,19 @@
 	};
 
 	soc {
+
+		eadc0: eadc@40043000 {
+			compatible = "nuvoton,numaker-adc";
+			reg = <0x40043000 0x1000>;
+			interrupts = <42 0>;
+			resets = <&rst NUMAKER_EADC0_RST>;
+			clocks = <&pcc NUMAKER_EADC0_MODULE
+				  NUMAKER_CLK_CLKSEL0_EADC0SEL_HCLK
+				  NUMAKER_CLK_CLKDIV0_EADC0(12)>;
+			channels = <19>;
+			#io-channel-cells = <1>;
+			status = "disabled";
+		};
 
 		rst: reset-controller@40000000 {
 			compatible = "nuvoton,numaker-rst";

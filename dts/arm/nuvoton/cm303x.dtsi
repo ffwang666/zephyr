@@ -169,6 +169,15 @@
 			};
 		};
 
+		timer0: timer@40050000 {
+			compatible = "nuvoton,numaker-timer";
+			reg = <0x40050000 0x100>;
+			interrupts = <32 2>;
+			clocks = <&pcc NUMAKER_TMR0_MODULE NUMAKER_CLK_CLKSEL1_TMR0SEL_HIRC 0>;
+			resets = <&rst NUMAKER_TMR0_RST>;
+			status = "disabled";
+		};
+
 		uart0: serial@40070000 {
 			compatible = "nuvoton,numaker-uart";
 			reg = <0x40070000 0x1000>;

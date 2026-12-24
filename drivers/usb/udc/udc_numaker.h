@@ -16,7 +16,7 @@
  * Related code should be unreachable.
  */
 
-#if defined(CONFIG_SOC_SERIES_M333X)
+#if defined(CONFIG_SOC_SERIES_M333X) || defined(CONFIG_SOC_SERIES_CM303X)
 
 BUILD_ASSERT(DT_NUM_INST_STATUS_OKAY(nuvoton_numaker_usbd) == 0,
 	     "The SoC series should have no USBD");

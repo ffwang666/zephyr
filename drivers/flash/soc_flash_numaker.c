@@ -33,6 +33,55 @@ static const struct flash_parameters flash_numaker_parameters = {
 	.erase_value = 0xff,
 };
 
+#if defined(CONFIG_SOC_SERIES_CM303X)
+/* Polling bound is not a calibrated hardware timeout. */
+static int flash_numaker_cm303x_cache_wait(void)
+{
+	uint32_t remaining = 1000000U;
+
+	while (CACHE_IsBusy()) {
+		if (--remaining == 0U) {
+			return -ETIMEDOUT;
+		}
+	}
+	__DSB();
+	__ISB();
+	return 0;
+}
+
+/* Call under the operation semaphore and with interrupts locked. */
+static int flash_numaker_cm303x_prepare(bool *cache_enabled)
+{
+	if (FMC->ISPSTS & FMC_ISPSTS_ISPBUSY_Msk) {
+		return -EBUSY;
+	}
+	*cache_enabled = (CACHE->CTL & CACHE_CTL_CACHEEN_Msk) != 0U;
+	if (*cache_enabled) {
+		CACHE_Disable();
+	}
+	return flash_numaker_cm303x_cache_wait();
+}
+
+static int flash_numaker_cm303x_finish(bool cache_enabled)
+{
+	int rc;
+
+	/* Do not enable the cache while a timed-out ISP operation is active. */
+	if (FMC->ISPSTS & FMC_ISPSTS_ISPBUSY_Msk) {
+		return -ETIMEDOUT;
+	}
+	rc = flash_numaker_cm303x_cache_wait();
+	if (rc != 0) {
+		return rc;
+	}
+	if (cache_enabled) {
+		CACHE_Enable();
+	}
+	__DSB();
+	__ISB();
+	return 0;
+}
+#endif
 
 /* Validate offset and length */
 static bool flash_numaker_is_range_valid(off_t offset, size_t len)
@@ -69,6 +118,10 @@ static int flash_numaker_erase(const struct device *dev, off_t offset, size_t le
 	unsigned int key;
 	size_t page_nums;
 	uint32_t addr;
+#if defined(CONFIG_SOC_SERIES_CM303X)
+	bool was_locked, cache_enabled = false;
+	int cache_rc;
+#endif
 
 	/* return SUCCESS for len == 0 (required by tests/drivers/flash) */
 	if (!len) {
@@ -88,12 +141,30 @@ static int flash_numaker_erase(const struct device *dev, off_t offset, size_t le
 		return -EINVAL;
 	}
 
-	/* Take the operation semaphore. */
+	/* Serialize the CM303X thread-level read/write/erase API. */
+#if defined(CONFIG_SOC_SERIES_CM303X)
+	if (k_is_in_isr()) {
+		return -EWOULDBLOCK;
+	}
+	if (k_sem_take(&dev_data->write_lock, K_FOREVER)) {
+		return -EACCES;
+	}
+	key = irq_lock();
+	was_locked = SYS->REGLCTL == 0U;
+	rc = flash_numaker_cm303x_prepare(&cache_enabled);
+	if (rc != 0) {
+		goto unlock;
+	}
+	if (was_locked) {
+		SYS_UnlockReg();
+	}
+#else
 	if (k_sem_take(&dev_data->write_lock, K_NO_WAIT)) {
 		return -EACCES;
 	}
 	SYS_UnlockReg();
 	key = irq_lock();
+#endif
 	while (page_nums) {
 		if (page_nums >= (FMC_BANK_SIZE / FMC_FLASH_PAGE_SIZE) &&
 		    (addr % FMC_BANK_SIZE) == 0) {
@@ -120,7 +191,13 @@ done:
 	/* Keep cache coherency */
 	addr = dev_data->flash_block_base + offset;
 
-#if defined(CONFIG_SOC_SERIES_M333X) || defined(CONFIG_SOC_SERIES_M335X)
+#if defined(CONFIG_SOC_SERIES_CM303X)
+	cache_rc = flash_numaker_cm303x_finish(cache_enabled);
+
+	if (cache_rc != 0 && rc == 0) {
+		rc = cache_rc;
+	}
+#elif defined(CONFIG_SOC_SERIES_M333X) || defined(CONFIG_SOC_SERIES_M335X)
 	CACHE_Flush();
 #endif
 
@@ -128,7 +205,14 @@ done:
 	sys_cache_instr_invd_range((void *)addr, len);
 	sys_cache_data_invd_range((void *)addr, len);
 
+#if defined(CONFIG_SOC_SERIES_CM303X)
+	if (was_locked) {
+		SYS_LockReg();
+	}
+unlock:
+#else
 	SYS_LockReg();
+#endif
 	irq_unlock(key);
 	/* release semaphore */
 	k_sem_give(&dev_data->write_lock);
@@ -165,7 +249,22 @@ static int flash_numaker_read(const struct device *dev, off_t offset, void *data
 		return -EINVAL;
 	}
 	addr = dev_data->flash_block_base + offset;
+#if defined(CONFIG_SOC_SERIES_CM303X)
+	if (k_is_in_isr()) {
+		return -EWOULDBLOCK;
+	}
+	if (k_sem_take(&dev_data->write_lock, K_FOREVER)) {
+		return -EACCES;
+	}
+	if (FMC->ISPSTS & FMC_ISPSTS_ISPBUSY_Msk) {
+		k_sem_give(&dev_data->write_lock);
+		return -EBUSY;
+	}
+#endif
 	memcpy(data, (void *)addr, len);
+#if defined(CONFIG_SOC_SERIES_CM303X)
+	k_sem_give(&dev_data->write_lock);
+#endif
 
 	return 0;
 }
@@ -175,7 +274,10 @@ static int32_t flash_numaker_block_write(uint32_t u32_addr, const uint8_t *pu8_d
 	int32_t retval;
 	uint32_t word0, word1;
 
+	/* CM303X caller holds the register lock open for the whole ISP operation. */
+#if !defined(CONFIG_SOC_SERIES_CM303X)
 	SYS_UnlockReg();
+#endif
 	if (block_size == 4) {
 		memcpy(&word0, pu8_data, sizeof(word0));
 		retval = FMC_Write(u32_addr, word0);
@@ -186,7 +288,9 @@ static int32_t flash_numaker_block_write(uint32_t u32_addr, const uint8_t *pu8_d
 	} else {
 		retval = -1;
 	}
+#if !defined(CONFIG_SOC_SERIES_CM303X)
 	SYS_LockReg();
+#endif
 
 	return retval;
 }
@@ -200,6 +304,10 @@ static int flash_numaker_write(const struct device *dev, off_t offset, const voi
 	int block_size = flash_numaker_parameters.write_block_size;
 	size_t blocks;
 	const uint8_t *pu8_data = data;
+#if defined(CONFIG_SOC_SERIES_CM303X)
+	bool was_locked, cache_enabled = false;
+	int cache_rc;
+#endif
 
 	/* return SUCCESS for len == 0 (required by tests/drivers/flash) */
 	if (!len) {
@@ -232,14 +340,32 @@ static int flash_numaker_write(const struct device *dev, off_t offset, const voi
 		return -EINVAL;
 	}
 
+#if defined(CONFIG_SOC_SERIES_CM303X)
+	if (k_is_in_isr()) {
+		return -EWOULDBLOCK;
+	}
+#endif
 	if (k_sem_take(&dev_data->write_lock, K_FOREVER)) {
 		return -EACCES;
 	}
 
 	key = irq_lock();
+#if defined(CONFIG_SOC_SERIES_CM303X)
+	was_locked = SYS->REGLCTL == 0U;
+	rc = flash_numaker_cm303x_prepare(&cache_enabled);
+	if (rc != 0) {
+		goto unlock;
+	}
+	if (was_locked) {
+		SYS_UnlockReg();
+	}
+#endif
 
 	while (blocks) {
 		if (flash_numaker_block_write(addr, pu8_data, block_size)) {
+#if defined(CONFIG_SOC_SERIES_CM303X)
+			LOG_ERR("Flash write failed at 0x%08x", addr);
+#endif
 			rc = -EIO;
 			goto done;
 		}
@@ -249,12 +375,20 @@ static int flash_numaker_write(const struct device *dev, off_t offset, const voi
 	}
 
 done:
+#if !defined(CONFIG_SOC_SERIES_CM303X)
 	SYS_UnlockReg();
+#endif
 
 	/* Keep cache coherency */
 	addr = dev_data->flash_block_base + offset;
 
-#if defined(CONFIG_SOC_SERIES_M333X) || defined(CONFIG_SOC_SERIES_M335X)
+#if defined(CONFIG_SOC_SERIES_CM303X)
+	cache_rc = flash_numaker_cm303x_finish(cache_enabled);
+
+	if (cache_rc != 0 && rc == 0) {
+		rc = cache_rc;
+	}
+#elif defined(CONFIG_SOC_SERIES_M333X) || defined(CONFIG_SOC_SERIES_M335X)
 	CACHE_Flush();
 #endif
 
@@ -262,7 +396,14 @@ done:
 	sys_cache_instr_invd_range((void *)addr, len);
 	sys_cache_data_invd_range((void *)addr, len);
 
+#if defined(CONFIG_SOC_SERIES_CM303X)
+	if (was_locked) {
+		SYS_LockReg();
+	}
+unlock:
+#else
 	SYS_LockReg();
+#endif
 	irq_unlock(key);
 
 	k_sem_give(&dev_data->write_lock);

@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: Apache-2.0
+description: Nuvoton NuMaker TIMER periodic counter
+compatible: "nuvoton,numaker-timer"
+include: [base.yaml, reset-device.yaml]
+properties:
+  reg:
+    required: true
+  interrupts:
+    required: true
+  clocks:
+    required: true
+  resets:
+    required: true
